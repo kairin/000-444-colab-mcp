@@ -15,6 +15,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+import inspect
 from contextlib import AsyncExitStack
 from fastmcp import FastMCP, Client
 from fastmcp.client.transports import ClientTransport
@@ -41,6 +42,11 @@ FE_CONNECTED_KEY = "fe_connected"
 PROXY_TOKEN_KEY = "proxy_token"
 PROXY_PORT_KEY = "proxy_port"
 INJECTED_TOOL_NAME = "open_colab_browser_connection"
+
+
+async def _resolve(value):
+    """fastmcp >= 3 made Context.get_state/set_state coroutines; fastmcp 2.x is synchronous."""
+    return await value if inspect.isawaitable(value) else value
 
 
 class ColabTransport(ClientTransport):
@@ -112,11 +118,10 @@ class ColabProxyMiddleware(Middleware):
         Check for a change to Colab session connectivity on any communication with this MCP server and
         notify the client when the connectivity status has changed.
         """
-        context.fastmcp_context.set_state(
-            FE_CONNECTED_KEY, self.proxy_client.is_connected()
-        )
-        context.fastmcp_context.set_state(PROXY_TOKEN_KEY, self.proxy_client.wss.token)
-        context.fastmcp_context.set_state(PROXY_PORT_KEY, self.proxy_client.wss.port)
+        fe = context.fastmcp_context
+        await _resolve(fe.set_state(FE_CONNECTED_KEY, self.proxy_client.is_connected()))
+        await _resolve(fe.set_state(PROXY_TOKEN_KEY, self.proxy_client.wss.token))
+        await _resolve(fe.set_state(PROXY_PORT_KEY, self.proxy_client.wss.port))
 
         result = await call_next(context)
 
@@ -165,9 +170,9 @@ class ColabProxyMiddleware(Middleware):
 
 
 async def check_session_proxy_tool_fn(ctx: Context = CurrentContext()) -> bool:
-    fe_connected = ctx.get_state(FE_CONNECTED_KEY)
-    token = ctx.get_state(PROXY_TOKEN_KEY)
-    port = ctx.get_state(PROXY_PORT_KEY)
+    fe_connected = await _resolve(ctx.get_state(FE_CONNECTED_KEY))
+    token = await _resolve(ctx.get_state(PROXY_TOKEN_KEY))
+    port = await _resolve(ctx.get_state(PROXY_PORT_KEY))
     if fe_connected:
         return True
     webbrowser.open_new(

@@ -143,13 +143,28 @@ class TestColabProxyMiddleware:
         mock_proxy_client.await_proxy_connection.assert_called_once()
         assert result.structured_content == {"result": False}
 
+    @pytest.mark.asyncio
+    async def test_state_is_awaited_when_context_is_async(self, mock_proxy_client):
+        """fastmcp >= 3: Context.set_state is a coroutine and must be awaited."""
+        mock_proxy_client.is_connected.return_value = True
+        middleware = session.ColabProxyMiddleware(mock_proxy_client)
+        context = Mock(spec=MiddlewareContext)
+        context.fastmcp_context.set_state = AsyncMock()
+        context.fastmcp_context.send_tool_list_changed = AsyncMock()
+
+        await middleware.on_message(context, AsyncMock())
+
+        context.fastmcp_context.set_state.assert_any_await("fe_connected", True)
+        context.fastmcp_context.set_state.assert_any_await("proxy_token", "test-token")
+        context.fastmcp_context.set_state.assert_any_await("proxy_port", 1234)
+
 
 class TestCheckSessionProxyToolFn:
     @pytest.mark.asyncio
     async def test_connected(self):
         ctx = Mock()
-        ctx.get_state.side_effect = (
-            lambda k: True if k == session.FE_CONNECTED_KEY else None
+        ctx.get_state.side_effect = lambda k: (
+            True if k == session.FE_CONNECTED_KEY else None
         )
         assert await session.check_session_proxy_tool_fn(ctx) is True
 
@@ -169,6 +184,21 @@ class TestCheckSessionProxyToolFn:
         ctx.get_state.side_effect = get_state
         assert await session.check_session_proxy_tool_fn(ctx) is False
         mock_webbrowser.assert_called_once()
+        args, _ = mock_webbrowser.call_args
+        assert "mcpProxyToken=test-token" in args[0]
+        assert "mcpProxyPort=1234" in args[0]
+
+    @pytest.mark.asyncio
+    async def test_disconnected_with_async_state(self, mock_webbrowser):
+        """fastmcp >= 3: Context.get_state is a coroutine and must be awaited."""
+        ctx = Mock()
+        state = {
+            session.FE_CONNECTED_KEY: False,
+            session.PROXY_TOKEN_KEY: "test-token",
+            session.PROXY_PORT_KEY: 1234,
+        }
+        ctx.get_state = AsyncMock(side_effect=state.get)
+        assert await session.check_session_proxy_tool_fn(ctx) is False
         args, _ = mock_webbrowser.call_args
         assert "mcpProxyToken=test-token" in args[0]
         assert "mcpProxyPort=1234" in args[0]
