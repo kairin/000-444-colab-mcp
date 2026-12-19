@@ -22,8 +22,13 @@ from fastmcp.dependencies import CurrentContext
 from fastmcp.server.context import Context
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.server.middleware.tool_injection import ToolInjectionMiddleware
-from fastmcp.server.proxy import FastMCPProxy
-from fastmcp.tools.tool import Tool, ToolResult
+
+try:  # fastmcp >= 3 (the only location in fastmcp 4)
+    from fastmcp.server.providers.proxy import FastMCPProxy
+    from fastmcp.tools import Tool, ToolResult
+except ImportError:  # fastmcp 2.x
+    from fastmcp.server.proxy import FastMCPProxy
+    from fastmcp.tools.tool import Tool, ToolResult
 from mcp.client.session import ClientSession
 from mcp.types import TextContent
 import webbrowser
