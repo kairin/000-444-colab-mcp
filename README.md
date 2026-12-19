@@ -18,10 +18,10 @@ To use the fork, pin it to a commit instead of the upstream URL:
 
 | Change | Why | Fork PR and issue | Upstream issue |
 |---|---|---|---|
-| Works with fastmcp 2.14 to 4.x and mcp 2 (`fastmcp>=2.14.5,<5`). Upstream pins `fastmcp==2.14.5`. | Upstream fails to import on fastmcp 4. Two more bugs showed only against a real fastmcp 3/4 client: unawaited `get_state`/`set_state` (the pairing link had no token), and no `Context.send_tool_list_changed`. | PR #1, issue #7 | related to #73 |
-| The server log says why the connect tool returned `false`: whether a browser launched, which one, and on Linux which desktop variables are missing. Names only, never the token, URL or values. | A bare `false` had three different causes and the log said nothing. | PR #2, issue #6 | #46, #110 |
+| Works with fastmcp 2.14 to 4.x and mcp 2 (`fastmcp>=2.14.5,<5`). Upstream pins `fastmcp==2.14.5`. | Upstream fails to import on fastmcp 4. Two more bugs showed up on fastmcp 3/4: unawaited `get_state`/`set_state` (on fastmcp 3 the connect tool then returned before opening a browser, so no pairing link was built at all), and no `Context.send_tool_list_changed`. Upstream's own 26 stub tests still pass on fastmcp 3.4.16 while a real client fails. | PR #1, issue #7 | related to #73 |
+| The server log says why the connect tool returned `false`: whether a browser launched, which one, and on Linux which desktop variables are missing. Names only, never the token, URL or values. | A bare `false` had several causes (no browser could start, no tab paired within 60 s, a dead start task, a refused connection) and the log said nothing. The log now separates the first two; the others are not logged. | PR #2, issue #6 | #46, #110 |
 | A pairing timeout no longer stops the shared start task (`asyncio.shield`). | After 60 s without a Connect click, later pairings were rejected until the server restarted. | PR #10, issue #3 | #121, #122 |
-| `FASTMCP_CHECK_FOR_UPDATES` defaults to `off`. A value you set wins. | fastmcp's startup PyPI check raises under a SOCKS proxy without `socksio`. Preventive: the upstream crash was not reproduced here. | PR #10, issue #4 | #124 |
+| `FASTMCP_CHECK_FOR_UPDATES` defaults to `off`. A value you set wins. | fastmcp's startup PyPI check raises under a SOCKS proxy without `socksio`. Reproduced on upstream with fastmcp 2.14.5 and no `socksio`; with `socksio` installed the crash does not occur. Valid values are `stable`, `prerelease` and `off`. | PR #10, issue #4 | #124 |
 | If `localhost` binds a different port per address family, the server rebinds on `127.0.0.1`. | Only one port is advertised, so a client on the other address could not connect. Preventive and stub-tested only. | PR #10, issue #5 | #123 |
 | README troubleshooting section. | Tools that appear only after pairing, connecting an existing notebook, runtime changes. | PR #10, issue #8 | #50, #71, #83, #75 |
 
@@ -42,12 +42,17 @@ are the same as upstream.
 
 ## Known limits
 
-- The late-Connect case after the real 60 s timeout was not run in a live tab.
-- The dual-stack rebind has not run on a dual-stack host (for example Windows).
+- The dual-stack rebind has not run on a dual-stack host (for example Windows). After a rebind only `127.0.0.1` listens, and the pairing link carries no host, so a browser that tries `::1` first relies on falling back to IPv4; that was not tested.
+- If the first bind fails, the error propagates with no fallback. If the rebind fails, `_server` still points at the closed first server and the port stays 0.
+- The default host is the string `localhost`, which resolves to loopback addresses. On the test host it listened on `127.0.0.1` only (checked with `ss`). Other hosts may also listen on `::1`.
+- At log level DEBUG the `websockets` library logs the request line and the `Authorization` header, including the pairing token. The default level is INFO and logs neither. This is not new to the fork.
+- The token comparison is not constant-time and the token is held in fastmcp's in-memory state store for up to 24 hours on fastmcp 3/4. Both come from upstream's design.
 - Of the six agent clients, only Claude Code was run live through a Colab tab.
 - Not planned, because they are new features or belong to other projects: stopping or restarting the runtime,
   file upload, several parallel sessions (upstream #74, #105), and MCP spec 2026-07-28 `server/discover`
   conformance (upstream #103).
+
+The per-issue evidence (cause, change, commands, results and limits) is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 The full triage of upstream's issues is in [issue #9](https://github.com/kairin/000-444-colab-mcp/issues/9).
 

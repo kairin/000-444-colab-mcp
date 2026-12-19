@@ -427,6 +427,6 @@ class TestUpdateCheckDisabled:
         assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "off"
 
     def test_existing_value_wins(self, monkeypatch):
-        monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "on")
+        monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "stable")
         importlib.reload(colab_mcp)
-        assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "on"
+        assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "stable"
