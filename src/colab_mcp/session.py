@@ -32,6 +32,9 @@ except ImportError:  # fastmcp 2.x
     from fastmcp.tools.tool import Tool, ToolResult
 from mcp.client.session import ClientSession
 from mcp.types import TextContent, ToolListChangedNotification
+import logging
+import os
+import sys
 import webbrowser
 
 from colab_mcp.websocket_server import ColabWebSocketServer, COLAB, SCRATCH_PATH
@@ -178,15 +181,55 @@ class ColabProxyMiddleware(Middleware):
             )
 
 
+_logger = logging.getLogger(__name__)
+
+# Names (never values) of the desktop variables a graphical browser launch needs on Linux.
+_LINUX_DESKTOP_ENV = (
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+)
+
+
+def _log_browser_launch(launched) -> None:
+    """Record why the connect tool is about to return false, without logging the token or URL."""
+    try:
+        browser = webbrowser.get().name
+    except webbrowser.Error:
+        browser = "none found"
+    parts = [
+        f"webbrowser.open_new returned {bool(launched)}",
+        f"browser={browser}",
+    ]
+    if sys.platform.startswith("linux"):
+        present = [n for n in _LINUX_DESKTOP_ENV if os.environ.get(n)]
+        missing = [n for n in _LINUX_DESKTOP_ENV if not os.environ.get(n)]
+        parts.append(f"desktop variables set={present} missing={missing}")
+    message = "; ".join(parts) + (
+        ". No Colab tab is connected yet, so the connect tool returns false."
+    )
+    if launched:
+        _logger.info(message)
+    else:
+        _logger.warning(
+            message
+            + " No browser could be launched; if the desktop variables are missing,"
+            " the server was started without them."
+        )
+
+
 async def check_session_proxy_tool_fn(ctx: Context = CurrentContext()) -> bool:
     fe_connected = await _resolve(ctx.get_state(FE_CONNECTED_KEY))
     token = await _resolve(ctx.get_state(PROXY_TOKEN_KEY))
     port = await _resolve(ctx.get_state(PROXY_PORT_KEY))
     if fe_connected:
         return True
-    webbrowser.open_new(
+    launched = webbrowser.open_new(
         f"{COLAB}{SCRATCH_PATH}#mcpProxyToken={token}&mcpProxyPort={port}"
     )
+    _log_browser_launch(launched)
     return False
 
 

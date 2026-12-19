@@ -221,6 +221,63 @@ class TestCheckSessionProxyToolFn:
         assert "mcpProxyPort=1234" in args[0]
 
 
+class TestBrowserLaunchLogging:
+    """The connect tool returns false until a Colab tab connects; the log must say why."""
+
+    @staticmethod
+    def _ctx():
+        ctx = Mock()
+        state = {
+            session.FE_CONNECTED_KEY: False,
+            session.PROXY_TOKEN_KEY: "secret-token-value",
+            session.PROXY_PORT_KEY: 4321,
+        }
+        ctx.get_state.side_effect = state.get
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_logs_missing_desktop_variables_without_values(
+        self, mock_webbrowser, monkeypatch, caplog
+    ):
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/secret-path")
+        mock_webbrowser.return_value = False
+        with caplog.at_level("INFO"):
+            assert await session.check_session_proxy_tool_fn(self._ctx()) is False
+        text = caplog.text
+        assert "webbrowser.open_new returned False" in text
+        assert "No browser could be launched" in text
+        assert "missing=" in text and "DISPLAY" in text.split("missing=")[1]
+        assert "XDG_RUNTIME_DIR" in text.split("missing=")[0]
+        # names only: neither values nor the pairing token or URL are logged
+        assert "secret-path" not in text
+        assert "secret-token-value" not in text
+        assert "mcpProxyToken" not in text
+
+    @pytest.mark.asyncio
+    async def test_logs_info_when_browser_launched(
+        self, mock_webbrowser, monkeypatch, caplog
+    ):
+        monkeypatch.setattr("sys.platform", "linux")
+        mock_webbrowser.return_value = True
+        with caplog.at_level("INFO"):
+            assert await session.check_session_proxy_tool_fn(self._ctx()) is False
+        assert "webbrowser.open_new returned True" in caplog.text
+        assert "No browser could be launched" not in caplog.text
+        assert "secret-token-value" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_no_desktop_variable_report_off_linux(
+        self, mock_webbrowser, monkeypatch, caplog
+    ):
+        monkeypatch.setattr("sys.platform", "darwin")
+        mock_webbrowser.return_value = True
+        with caplog.at_level("INFO"):
+            await session.check_session_proxy_tool_fn(self._ctx())
+        assert "desktop variables" not in caplog.text
+
+
 class TestColabProxyClient:
     def test_is_connected(self, mock_wss):
         client = session.ColabProxyClient(mock_wss)
