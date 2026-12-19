@@ -21,7 +21,9 @@ import websockets
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin_domain", ["https://colab.google.com", "https://colab.research.google.com"])
+@pytest.mark.parametrize(
+    "origin_domain", ["https://colab.google.com", "https://colab.research.google.com"]
+)
 async def test_successful_connection(origin_domain):
     async with ColabWebSocketServer() as server:
         client = await websockets.connect(
@@ -107,7 +109,12 @@ async def test_incoming_message_handling():
         await client.send(test_message.model_dump_json())
 
         received_msg = await asyncio.wait_for(server.read_stream.receive(), timeout=1)
-        test_json_message = JSONRPCMessage(test_message)
+        # mcp 1.x wraps a message in the JSONRPCMessage model; in mcp 2.x JSONRPCMessage is a plain union
+        test_json_message = (
+            JSONRPCMessage(test_message)
+            if hasattr(JSONRPCMessage, "model_validate")
+            else test_message
+        )
         assert received_msg.message == test_json_message
 
         await client.close()

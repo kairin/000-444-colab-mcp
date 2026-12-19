@@ -28,6 +28,12 @@ from websockets.http11 import Request, Response
 from websockets.typing import Subprotocol
 
 
+try:  # mcp >= 2: JSONRPCMessage is a plain union type, parsed with an adapter
+    _parse_jsonrpc_message = types.jsonrpc_message_adapter.validate_json
+except AttributeError:  # mcp 1.x: JSONRPCMessage is a pydantic model
+    _parse_jsonrpc_message = types.JSONRPCMessage.model_validate_json
+
+
 COLAB = "https://colab.research.google.com"
 COLAB_ALT_DOMAIN = "https://colab.google.com"
 SCRATCH_PATH = "/notebooks/empty.ipynb"
@@ -64,7 +70,7 @@ class ColabWebSocketServer:
         """Listens to the socket and puts messages into the read stream."""
         async for msg in websocket:
             try:
-                client_message = types.JSONRPCMessage.model_validate_json(msg)
+                client_message = _parse_jsonrpc_message(msg)
             except ValidationError as exc:
                 await self._read_stream_writer.send(exc)
                 continue
