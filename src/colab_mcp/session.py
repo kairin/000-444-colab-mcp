@@ -89,9 +89,11 @@ class ColabProxyClient:
 
     async def await_proxy_connection(self):
         with contextlib.suppress(asyncio.TimeoutError):
-            # wait for the connection to be live and for the proxy client to fully initialize
+            # wait for the connection to be live and for the proxy client to fully initialize.
+            # The start task is shared by every call, so shield it: a timeout or a cancelled
+            # caller must only stop this wait, never the startup itself (upstream #121, #122).
             connection_tasks = asyncio.gather(
-                self.wss.connection_live.wait(), self._start_task
+                self.wss.connection_live.wait(), asyncio.shield(self._start_task)
             )
             await asyncio.wait_for(
                 connection_tasks,
