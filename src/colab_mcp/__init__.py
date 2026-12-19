@@ -14,9 +14,11 @@
 
 import argparse
 import asyncio
+import contextlib
 import datetime
 import logging
 import os
+import signal
 import sys
 import tempfile
 
@@ -84,6 +86,32 @@ def release_on_exit_enabled(args, environ=os.environ) -> bool:
     return bool(args.release_on_exit) or value in ("1", "true", "yes", "on")
 
 
+def graceful_signals(session_mcp, release: bool) -> None:
+    """Make SIGTERM and SIGINT run the normal shutdown (so --release-on-exit can run), then exit.
+
+    Cancelling the main task does not work: the stdio server reads stdin in a worker thread that
+    cannot be interrupted, so the cancel waits until stdin closes. The handler runs the shutdown
+    itself and then exits the process. Not available on Windows.
+    """
+    loop = asyncio.get_running_loop()
+
+    async def stop():
+        try:
+            await shutdown(session_mcp, release)
+        except BaseException:
+            logging.exception("shutdown after SIGTERM failed")
+        finally:
+            logging.shutdown()
+            os._exit(0)
+
+    def on_sigterm():
+        loop.create_task(stop())
+
+    with contextlib.suppress(NotImplementedError, ValueError, RuntimeError):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, on_sigterm)
+
+
 async def shutdown(session_mcp, release: bool) -> None:
     """Release the runtime first (only if asked to), then always clean up."""
     try:
@@ -97,11 +125,15 @@ async def main_async():
     args = parse_args(sys.argv[1:])
     init_logger(args.log)
 
+    release = release_on_exit_enabled(args)
+
     if args.enable_proxy:
         logging.info("enabling session proxy tools")
         session_mcp = ColabSessionProxy()
         await session_mcp.start_proxy_server()
         mcp.mount(session_mcp.proxy_server)
+        if release:
+            graceful_signals(session_mcp, release)
         for middleware in session_mcp.middleware:
             mcp.add_middleware(middleware)
 
@@ -110,7 +142,7 @@ async def main_async():
 
     finally:
         if args.enable_proxy:
-            await shutdown(session_mcp, release_on_exit_enabled(args))
+            await shutdown(session_mcp, release)
 
 
 def main() -> None:

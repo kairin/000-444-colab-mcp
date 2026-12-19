@@ -574,3 +574,50 @@ class TestReleaseOnExitOption:
         with pytest.raises(RuntimeError):
             await colab_mcp.shutdown(proxy, release=True)
         proxy.cleanup.assert_awaited_once()
+
+
+class TestGracefulSignals:
+    @pytest.mark.asyncio
+    async def test_sigterm_runs_shutdown_then_exits(self):
+        import signal
+
+        order = []
+        proxy = Mock(
+            release_runtime=AsyncMock(side_effect=lambda: order.append("release")),
+            cleanup=AsyncMock(side_effect=lambda: order.append("cleanup")),
+        )
+        done = asyncio.Event()
+
+        def fake_exit(code):
+            order.append(f"exit{code}")
+            done.set()
+
+        loop = asyncio.get_running_loop()
+        try:
+            with patch.object(colab_mcp.os, "_exit", fake_exit):
+                colab_mcp.graceful_signals(proxy, True)
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.wait_for(done.wait(), 5)
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+            loop.remove_signal_handler(signal.SIGINT)
+        assert order == ["release", "cleanup", "exit0"]
+
+    @pytest.mark.asyncio
+    async def test_exits_even_if_shutdown_fails(self):
+        import signal
+
+        proxy = Mock(release_runtime=AsyncMock(side_effect=RuntimeError("x")), cleanup=AsyncMock())
+        done = asyncio.Event()
+        codes = []
+        loop = asyncio.get_running_loop()
+        try:
+            with patch.object(colab_mcp.os, "_exit", lambda c: (codes.append(c), done.set())):
+                colab_mcp.graceful_signals(proxy, True)
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.wait_for(done.wait(), 5)
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+            loop.remove_signal_handler(signal.SIGINT)
+        assert codes == [0]
+        proxy.cleanup.assert_awaited_once()
