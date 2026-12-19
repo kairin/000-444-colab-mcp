@@ -23,6 +23,7 @@ To use the fork, pin it to a commit instead of the upstream URL:
 | A pairing timeout no longer stops the shared start task (`asyncio.shield`). | After 60 s without a Connect click, later pairings were rejected until the server restarted. | PR #10, issue #3 | #121, #122 |
 | `FASTMCP_CHECK_FOR_UPDATES` defaults to `off`. A value you set wins. | fastmcp's startup PyPI check raises under a SOCKS proxy without `socksio`. Reproduced on upstream with fastmcp 2.14.5 and no `socksio`; with `socksio` installed the crash does not occur. Valid values are `stable`, `prerelease` and `off`. | PR #10, issue #4 | #124 |
 | If `localhost` binds a different port per address family, the server rebinds on `127.0.0.1`. | Only one port is advertised, so a client on the other address could not connect. Preventive and stub-tested only. | PR #10, issue #5 | #123 |
+| Optional `--release-on-exit` (or `COLAB_MCP_RELEASE_ON_EXIT=1`), **off by default**: when the server exits it asks the connected tab to release its Colab runtime. | A disconnect can leave the runtime assigned and using compute units. A disconnect is not always the end of the work, so it is opt-in. It ends all work in that notebook's runtime. | PR #13 | related to #74 |
 | README troubleshooting section. | Tools that appear only after pairing, connecting an existing notebook, runtime changes. | PR #10, issue #8 | #50, #71, #83, #75 |
 
 Not changed: authorization, the origin check, the token, and the loopback-only binding. The tools and their names
@@ -48,7 +49,8 @@ are the same as upstream.
 - At log level DEBUG the `websockets` library logs the request line and the `Authorization` header, including the pairing token. The default level is INFO and logs neither. This is not new to the fork.
 - The token comparison is not constant-time and the token is held in fastmcp's in-memory state store for up to 24 hours on fastmcp 3/4. Both come from upstream's design.
 - Of the six agent clients, only Claude Code was run live through a Colab tab.
-- Not planned, because they are new features or belong to other projects: stopping or restarting the runtime,
+- `--release-on-exit` runs only when the server exits normally; it does not run on `SIGKILL` or `SIGTERM`, and "sent" does not prove the runtime is gone (check with `colab usage`).
+- Not planned, because they are new features or belong to other projects: stop and restart tools for the runtime,
   file upload, several parallel sessions (upstream #74, #105), and MCP spec 2026-07-28 `server/discover`
   conformance (upstream #103).
 

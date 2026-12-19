@@ -68,7 +68,29 @@ def parse_args(v):
         action="store_true",
         default=True,
     )
+    parser.add_argument(
+        "--release-on-exit",
+        help="off by default. If set, ask the connected Colab tab to release its runtime when this "
+        "server exits because the MCP client disconnected. Also enabled by COLAB_MCP_RELEASE_ON_EXIT=1. "
+        "A disconnect does not always mean the work is finished, so leave this off for long jobs.",
+        action="store_true",
+        default=False,
+    )
     return parser.parse_args(v)
+
+
+def release_on_exit_enabled(args, environ=os.environ) -> bool:
+    value = environ.get("COLAB_MCP_RELEASE_ON_EXIT", "").strip().lower()
+    return bool(args.release_on_exit) or value in ("1", "true", "yes", "on")
+
+
+async def shutdown(session_mcp, release: bool) -> None:
+    """Release the runtime first (only if asked to), then always clean up."""
+    try:
+        if release:
+            await session_mcp.release_runtime()
+    finally:
+        await session_mcp.cleanup()
 
 
 async def main_async():
@@ -88,7 +110,7 @@ async def main_async():
 
     finally:
         if args.enable_proxy:
-            await session_mcp.cleanup()
+            await shutdown(session_mcp, release_on_exit_enabled(args))
 
 
 def main() -> None:
