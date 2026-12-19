@@ -13,6 +13,10 @@
 # limitations under the License.
 
 import asyncio
+import importlib
+import os
+
+import colab_mcp
 from colab_mcp import session
 from fastmcp.server.middleware import MiddlewareContext
 import pytest
@@ -368,3 +372,61 @@ class TestColabSessionProxy:
         proxy._exit_stack = AsyncMock()
         await proxy.cleanup()
         proxy._exit_stack.aclose.assert_called_once()
+
+
+class TestAwaitProxyConnectionTimeout:
+    """A pairing timeout must not stop the shared startup task (upstream #121, #122)."""
+
+    @pytest.mark.asyncio
+    async def test_timeout_keeps_start_task_alive(self, mock_wss):
+        client = session.ColabProxyClient(mock_wss)
+        client._start_task = asyncio.create_task(asyncio.Event().wait())
+        with patch("colab_mcp.session.UI_CONNECTION_TIMEOUT", 0.05):
+            await client.await_proxy_connection()
+        await asyncio.sleep(0)
+        assert not client._start_task.done()
+        client._start_task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_caller_cancellation_keeps_start_task_alive(self, mock_wss):
+        client = session.ColabProxyClient(mock_wss)
+        client._start_task = asyncio.create_task(asyncio.Event().wait())
+        waiter = asyncio.create_task(client.await_proxy_connection())
+        await asyncio.sleep(0.01)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert not client._start_task.done()
+        client._start_task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_pairing_after_timeout_succeeds(self, mock_wss):
+        client = session.ColabProxyClient(mock_wss)
+        paired = asyncio.Event()
+
+        async def start():
+            await paired.wait()
+            client.proxy_mcp_client = Mock()
+
+        client._start_task = asyncio.create_task(start())
+        with patch("colab_mcp.session.UI_CONNECTION_TIMEOUT", 0.05):
+            await client.await_proxy_connection()
+            assert client.is_connected() is False
+            mock_wss.connection_live.set()
+            paired.set()
+            await client.await_proxy_connection()
+        assert client.is_connected() is True
+
+
+class TestUpdateCheckDisabled:
+    """fastmcp's PyPI version check must be off by default (upstream #124)."""
+
+    def test_default_is_off(self, monkeypatch):
+        monkeypatch.delenv("FASTMCP_CHECK_FOR_UPDATES", raising=False)
+        importlib.reload(colab_mcp)
+        assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "off"
+
+    def test_existing_value_wins(self, monkeypatch):
+        monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "on")
+        importlib.reload(colab_mcp)
+        assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "on"

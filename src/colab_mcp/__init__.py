@@ -16,8 +16,16 @@ import argparse
 import asyncio
 import datetime
 import logging
-import tempfile
+import os
 import sys
+import tempfile
+
+# fastmcp asks PyPI for a newer version at every start. An stdio server gains nothing
+# from that, and it raises when a SOCKS proxy is set without socksio (upstream #124).
+# Set before fastmcp is imported; a value the user already set wins.
+os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
+
+# isort: split
 
 from fastmcp import FastMCP
 from fastmcp.utilities import logging as fastmcp_logger

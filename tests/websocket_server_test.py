@@ -226,3 +226,52 @@ async def test_token_in_url():
 
         assert not server.connection_live.is_set()
         assert not server.connection_lock.locked()
+
+
+class _FakeSocket:
+    def __init__(self, port):
+        self._port = port
+
+    def getsockname(self):
+        return ("::1", self._port)
+
+
+class _FakeServer:
+    def __init__(self, ports):
+        self.sockets = [_FakeSocket(p) for p in ports]
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_mismatched_dual_stack_ports_fall_back_to_ipv4(monkeypatch):
+    """upstream #123: localhost bound two different ports; only one was advertised."""
+    from unittest.mock import AsyncMock
+
+    first, second = _FakeServer([64913, 64914]), _FakeServer([64915])
+    serve = AsyncMock(side_effect=[first, second])
+    monkeypatch.setattr(websockets, "serve", serve)
+    server = ColabWebSocketServer()
+    await server.__aenter__()
+    assert first.closed
+    assert serve.await_args_list[1].kwargs["host"] == "127.0.0.1"
+    assert server.port == 64915
+
+
+@pytest.mark.asyncio
+async def test_matching_ports_are_kept(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    only = _FakeServer([64913, 64913])
+    serve = AsyncMock(return_value=only)
+    monkeypatch.setattr(websockets, "serve", serve)
+    server = ColabWebSocketServer()
+    await server.__aenter__()
+    assert serve.await_count == 1
+    assert not only.closed
+    assert server.port == 64913
