@@ -50,6 +50,7 @@ are the same as upstream.
 - At log level DEBUG the `websockets` library logs the request line and the `Authorization` header, including the pairing token. The default level is INFO and logs neither. This is not new to the fork.
 - The token comparison is not constant-time and the token is held in fastmcp's in-memory state store for up to 24 hours on fastmcp 3/4. Both come from upstream's design.
 - Of the six agent clients, only Claude Code was run live through a Colab tab.
+- Both release options act through the connected Colab tab. If the tab closes or its connection drops, they cannot release the runtime (seen with Pi in `docs/EVIDENCE.md`). Check `colab usage`.
 - `--release-on-exit` runs when the client closes the connection and on `SIGTERM` and `SIGINT` (not on Windows, for signals). It cannot run on `SIGKILL`. "Sent" does not prove the runtime is gone (check with `colab usage`).
 - Not planned, because they are new features or belong to other projects: stop and restart tools for the runtime,
   file upload, several parallel sessions (upstream #74, #105), and MCP spec 2026-07-28 `server/discover`

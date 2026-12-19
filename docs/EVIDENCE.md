@@ -91,6 +91,25 @@ Documentation only (a README troubleshooting section). No test covers it.
   - The check runs every 15 s, so the release can come up to about 15 s after the limit.
   - Tested live once, with one client library and one short limit. The log label fix (`release-after-idle:` in place of `release-on-exit:` for this case) was added after the live run and covered by unit tests only.
 
+## Idle timer through real agents (2026-12-20)
+
+Setup: fresh Pi and agy sessions (and a fresh Codex), each config pinned to `3d4e278` with `--release-on-exit --release-after-idle 15`. Each agent was told to pair, run `print(1+1)` in a new cell, reply READY, then make **no further Colab call** and not release anything. Outside view: `colab usage`. Evidence per agent comes from that agent's own server log.
+
+| Agent | Paired | Cell ran | Timer fired | What the server did | Account |
+|---|---|---|---|---|---|
+| agy | 01:50:06 | yes, output `2` | 02:05:25 (900 s after its last call) | `sent the runtime release command` at 02:05:26 | 1 assignment, then 0 at 0.00/hr by 02:05:44 |
+| Pi | 01:48:40 | yes, output `2` | 02:04:13 (900 s after its last call) | `no Colab tab is connected, nothing to release` | stayed at 1 (see below) |
+| Codex | never | no | not tested | none | not tested |
+
+- **agy: passed.** An agent that ran a cell and then stayed open had its runtime released by the server's own idle timer, with no manual step.
+- **Pi: the timer worked, the release could not be sent.** Pi's tab connection closed at 01:54:57, about six minutes after its cell, and nothing in the test did that. The cause is unknown. When the timer fired there was no tab to send the release through, so the runtime stayed assigned. It reached 0 only after agy's release at 02:05. Only one assignment was ever visible for the two agents, so they may have shared one runtime; this test cannot tell the two apart.
+- **Codex: not verified.** Two separate problems were found:
+  - Codex starts the server without desktop variables (`DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), so the browser launch picked `www-browser` and no tab opened (`false` after 60 s). Adding an `[mcp_servers.colab-mcp.env]` block with those variables to `~/.codex/config.toml` fixed the launch: the log then showed `xdg-open` with the variables set.
+  - After that, two attempts still returned `false` because no Connect click reached the server (no pairing event in its log). The idle timer was therefore never exercised through Codex.
+  - Codex also asks for approval on every tool call, so a person has to approve each one.
+- **New limit found: the release needs a connected tab.** The idle timer (and `--release-on-exit`) can only release through the Colab tab. If the tab connection drops or the tab is closed, the timer fires but cannot act, and the runtime stays assigned until it is released by hand or Colab ends it. Check `colab usage` afterwards.
+- **Not covered:** Codex end to end; Claude Code and Hermes through a real agent; more than one run per agent; whether two agents share one runtime.
+
 ## Full end-to-end run on the pinned commit
 
 `uvx git+https://github.com/kairin/000-444-colab-mcp@1ec3b22ec2c3cbdeda469559cad7160be69d2d20`, driven by a real MCP client against a real Colab tab (fastmcp 4.2.10, Linux, Firefox). A person clicked Connect.
