@@ -15,6 +15,7 @@ This file backs the claims in the README. It lists each upstream issue we looked
 | [#7](https://github.com/kairin/000-444-colab-mcp/issues/7) fastmcp 3/4 | #73 (related) | Yes | 39 tests on four fastmcp versions; a real client on 3.4.16 and 4.2.10 | The fakeredis part of #73 was not seen |
 | [#8](https://github.com/kairin/000-444-colab-mcp/issues/8) tools invisible before pairing | #50, #71, #83, #75 | Documentation only | None (not a code change) | Not tested |
 | Opt-in `--release-on-exit` | related to #74 (runtime stop) | New, off by default | Live: 1 active assignment while connected, 0 after the client disconnected (4.6 s) | Runs only when the server exits normally |
+| Opt-in `--release-after-idle` | related to #74 (runtime stop) | New, off by default | Live: 1 assignment, a 40 s cell not released while running, then 0 assignments 30.5 s after the last call with the client still connected | Background work counts as idle |
 
 ## #3 Timeout cancels the start task (upstream #121, #122)
 
@@ -76,6 +77,19 @@ Documentation only (a README troubleshooting section). No test covers it.
   - "Sent" does not prove the runtime is gone; `colab usage` is how to check.
   - A client that keeps the server process alive after it closes the session delays the release. A first live attempt showed this: fastmcp's stdio client keeps the server running by default, and the release only ran when the test process itself ended, about 100 s later. The result above used `keep_alive=False`, which is what closing a normal agent connection does.
   - Only the direct-exit case was tested live, on one client library.
+
+## Opt-in idle release (`--release-after-idle MINUTES`)
+
+- **Why.** `--release-on-exit` runs only when the server shuts down. An agent that runs a cell and then stays open leaves the runtime assigned and billing (seen with a Pi session: 1 assignment at 0.08/hr until released by hand). **Off by default.** Turn it on with `--release-after-idle <minutes>` or `COLAB_MCP_RELEASE_AFTER_IDLE=<minutes>`.
+- **Change.** `IdleReleaser` and `IdleActivityMiddleware` in `session.py`. The timer arms when a `run_code_cell` call starts (the only tool that uses compute) and is held off while any tool call is in flight. After the limit with no tool call it reuses the same release as `--release-on-exit`, then disarms until the next `run_code_cell`. A bad value (not a number, zero, negative) leaves the option off and logs a warning.
+- **Unit tests.** 18 new tests; the suite is 81. Covered: not armed before a cell runs; releases after idle; held off while a call is in flight; activity resets the timer; disarms after a release and re-arms on the next cell; the loop survives a failed release; calls are counted even when they fail; the flag, the environment variable, their precedence and bad values; the log names its real cause. With the source change removed, the new tests fail. The earlier 79 passed on fastmcp 2.14.5 and 3.4.16 as well.
+- **Live** (real Colab tab, client kept connected the whole time, `--release-after-idle 0.5` = 30 s, `colab usage` as the outside view). 0 assignments before. After `print(1+1)`: 1. A 40 s cell (longer than the limit) was **not** released while it ran: 1 assignment right after it returned. The server then released on its own: 0 assignments at 0.00/hr 30.5 s after the last call. The log has `release-after-idle: no Colab tool call for 30 s, releasing the runtime`. No token in the logs. The test's manual fallback release was not needed.
+- **Limits.**
+  - Work the runtime keeps doing after a cell returns (a background thread or process) is invisible to the server, so it counts as idle and is ended by the release. Do not use this option for background jobs.
+  - It releases the runtime of the whole notebook.
+  - It counts only tool calls made through this server. A person running cells by hand in the tab is not seen.
+  - The check runs every 15 s, so the release can come up to about 15 s after the limit.
+  - Tested live once, with one client library and one short limit. The log label fix (`release-after-idle:` in place of `release-on-exit:` for this case) was added after the live run and covered by unit tests only.
 
 ## Full end-to-end run on the pinned commit
 

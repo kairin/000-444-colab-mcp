@@ -78,7 +78,36 @@ def parse_args(v):
         action="store_true",
         default=False,
     )
+    parser.add_argument(
+        "--release-after-idle",
+        metavar="MINUTES",
+        type=float,
+        default=None,
+        help="off by default. If set, ask the connected Colab tab to release its runtime after this many "
+        "minutes with no Colab tool call, counted from the last run_code_cell. Also set by "
+        "COLAB_MCP_RELEASE_AFTER_IDLE=<minutes>. Work the runtime keeps doing in the background after a "
+        "cell returns is not visible to this server and is ended by the release, so do not use it for long "
+        "background jobs.",
+    )
     return parser.parse_args(v)
+
+
+def release_after_idle_seconds(args, environ=os.environ) -> float | None:
+    """Idle limit in seconds, or None when the option is off or its value is not a positive number."""
+    value = args.release_after_idle
+    if value is None:
+        raw = (environ.get("COLAB_MCP_RELEASE_AFTER_IDLE") or "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            logging.warning("COLAB_MCP_RELEASE_AFTER_IDLE is not a number; idle release stays off")
+            return None
+    if not value > 0:
+        logging.warning("release-after-idle must be a positive number of minutes; idle release stays off")
+        return None
+    return value * 60
 
 
 def release_on_exit_enabled(args, environ=os.environ) -> bool:
@@ -129,7 +158,7 @@ async def main_async():
 
     if args.enable_proxy:
         logging.info("enabling session proxy tools")
-        session_mcp = ColabSessionProxy()
+        session_mcp = ColabSessionProxy(idle_release_seconds=release_after_idle_seconds(args))
         await session_mcp.start_proxy_server()
         mcp.mount(session_mcp.proxy_server)
         if release:

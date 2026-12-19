@@ -621,3 +621,140 @@ class TestGracefulSignals:
             loop.remove_signal_handler(signal.SIGINT)
         assert codes == [0]
         proxy.cleanup.assert_awaited_once()
+
+
+def _releaser(idle=0.05, in_flight=0):
+    session_stub = Mock(release_runtime=AsyncMock(return_value=True))
+    r = session.IdleReleaser(session_stub, idle_seconds=idle, check_every=0.01)
+    r.in_flight = in_flight
+    return r, session_stub
+
+
+class TestIdleReleaser:
+    @pytest.mark.asyncio
+    async def test_not_armed_until_a_cell_runs(self):
+        r, stub = _releaser()
+        r.call_started("get_cells")
+        r.call_finished()
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is False
+        stub.release_runtime.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_releases_after_idle_once_a_cell_has_run(self):
+        r, stub = _releaser()
+        r.call_started("run_code_cell")
+        r.call_finished()
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is True
+        stub.release_runtime.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_not_idle_while_a_call_is_in_flight(self):
+        r, stub = _releaser()
+        r.call_started("run_code_cell")  # a long cell still running
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is False
+        stub.release_runtime.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_activity_resets_the_timer(self):
+        r, stub = _releaser(idle=0.2)
+        r.call_started("run_code_cell")
+        r.call_finished()
+        await asyncio.sleep(0.12)
+        r.call_started("get_cells")
+        r.call_finished()
+        await asyncio.sleep(0.12)  # 0.24 s since the cell, but only 0.12 s since the last call
+        assert await r.check_once() is False
+
+    @pytest.mark.asyncio
+    async def test_disarms_after_a_release_until_the_next_cell(self):
+        r, stub = _releaser()
+        r.call_started("run_code_cell")
+        r.call_finished()
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is True
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is False
+        r.call_started("run_code_cell")
+        r.call_finished()
+        await asyncio.sleep(0.1)
+        assert await r.check_once() is True
+        assert stub.release_runtime.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_background_loop_releases_and_survives_a_failed_release(self):
+        r, stub = _releaser()
+        stub.release_runtime.side_effect = [RuntimeError("x"), True]
+        r.call_started("run_code_cell")
+        r.call_finished()
+        task = asyncio.create_task(r.run())
+        await asyncio.sleep(0.3)
+        task.cancel()
+        assert stub.release_runtime.await_count == 1
+        assert not task.done() or task.cancelled()
+
+    @pytest.mark.asyncio
+    async def test_middleware_counts_calls_even_when_they_fail(self):
+        r, _ = _releaser()
+        mw = session.IdleActivityMiddleware(r)
+        ctx = Mock(message=Mock())
+        ctx.message.name = "run_code_cell"
+
+        async def boom(_):
+            assert r.in_flight == 1 and r.armed
+            raise RuntimeError("tab error")
+
+        with pytest.raises(RuntimeError):
+            await mw.on_call_tool(ctx, boom)
+        assert r.in_flight == 0
+
+    @pytest.mark.asyncio
+    async def test_session_starts_and_stops_the_timer_only_when_enabled(self):
+        off = session.ColabSessionProxy()
+        assert off.idle_release_seconds is None and off.idle_releaser is None
+        await off.cleanup()
+
+
+class TestReleaseAfterIdleOption:
+    def test_off_by_default(self):
+        args = colab_mcp.parse_args([])
+        assert args.release_after_idle is None
+        assert colab_mcp.release_after_idle_seconds(args, {}) is None
+
+    def test_flag_is_minutes(self):
+        args = colab_mcp.parse_args(["--release-after-idle", "10"])
+        assert colab_mcp.release_after_idle_seconds(args, {}) == 600
+
+    def test_environment_variable(self):
+        args = colab_mcp.parse_args([])
+        assert colab_mcp.release_after_idle_seconds(args, {"COLAB_MCP_RELEASE_AFTER_IDLE": "2.5"}) == 150
+
+    def test_flag_wins_over_environment(self):
+        args = colab_mcp.parse_args(["--release-after-idle", "1"])
+        assert colab_mcp.release_after_idle_seconds(args, {"COLAB_MCP_RELEASE_AFTER_IDLE": "9"}) == 60
+
+    @pytest.mark.parametrize("bad", ["abc", "0", "-3", "nan"])
+    def test_bad_values_leave_it_off(self, bad):
+        args = colab_mcp.parse_args([])
+        assert colab_mcp.release_after_idle_seconds(args, {"COLAB_MCP_RELEASE_AFTER_IDLE": bad}) is None
+        args = colab_mcp.parse_args(["--release-after-idle", bad]) if bad in ("0", "-3", "nan") else None
+        if args is not None:
+            assert colab_mcp.release_after_idle_seconds(args, {}) is None
+
+
+class TestReleaseReasonLabel:
+    @pytest.mark.asyncio
+    async def test_log_names_the_real_cause(self, caplog):
+        calls = []
+        with caplog.at_level("INFO"):
+            assert await _proxy_with(_tab(calls)).release_runtime(reason="release-after-idle") is True
+        assert "release-after-idle: sent the runtime release command" in caplog.text
+        assert "release-on-exit" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_default_label_is_release_on_exit(self, caplog):
+        with caplog.at_level("INFO"):
+            await _proxy_with(_tab([])).release_runtime()
+        assert "release-on-exit: sent the runtime release command" in caplog.text

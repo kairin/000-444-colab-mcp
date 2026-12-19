@@ -36,6 +36,7 @@ from mcp.types import TextContent, ToolListChangedNotification
 import logging
 import os
 import sys
+import time
 import webbrowser
 
 from colab_mcp.websocket_server import ColabWebSocketServer, COLAB, SCRATCH_PATH
@@ -260,8 +261,78 @@ def _tool_json(result):
     return None
 
 
+class IdleReleaser:
+    """Release the runtime after it has been idle for a while. Opt-in (--release-after-idle).
+
+    The timer arms when a run_code_cell call starts, the only tool that uses compute, and is held
+    off while any tool call is in flight. Once the tab has had no tool call for `idle_seconds`,
+    the runtime is released and the timer disarms until the next run_code_cell.
+    Limit: work the runtime keeps doing after run_code_cell returns (a background thread or
+    process) is not visible here, so it counts as idle and is ended by the release.
+    """
+
+    def __init__(self, session, idle_seconds: float, check_every: float = 15.0):
+        self.session = session
+        self.idle_seconds = idle_seconds
+        self.check_every = check_every
+        self.in_flight = 0
+        self.armed = False
+        self.last_activity = time.monotonic()
+
+    def call_started(self, tool_name: str) -> None:
+        self.in_flight += 1
+        if tool_name == "run_code_cell":
+            self.armed = True
+
+    def call_finished(self) -> None:
+        self.in_flight = max(0, self.in_flight - 1)
+        self.last_activity = time.monotonic()
+
+    def is_idle(self) -> bool:
+        return (
+            self.armed
+            and self.in_flight == 0
+            and time.monotonic() - self.last_activity >= self.idle_seconds
+        )
+
+    async def check_once(self) -> bool:
+        """Release if idle. Returns True when a release was attempted. Never raises."""
+        if not self.is_idle():
+            return False
+        self.armed = False
+        logging.info(
+            "release-after-idle: no Colab tool call for %.0f s, releasing the runtime",
+            self.idle_seconds,
+        )
+        await self.session.release_runtime(reason="release-after-idle")
+        return True
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(self.check_every)
+            try:
+                await self.check_once()
+            except Exception as error:
+                logging.warning("release-after-idle: check failed (%s)", type(error).__name__)
+
+
+class IdleActivityMiddleware(Middleware):
+    def __init__(self, releaser: IdleReleaser):
+        self.releaser = releaser
+
+    async def on_call_tool(self, context, call_next):
+        self.releaser.call_started(context.message.name)
+        try:
+            return await call_next(context)
+        finally:
+            self.releaser.call_finished()
+
+
 class ColabSessionProxy:
-    def __init__(self):
+    def __init__(self, idle_release_seconds: float | None = None):
+        self.idle_release_seconds = idle_release_seconds
+        self.idle_releaser: IdleReleaser | None = None
+        self._idle_task: asyncio.Task | None = None
         self._exit_stack = AsyncExitStack()
         self.proxy_server: FastMCPProxy | None = None
         # list order matters, see: https://gofastmcp.com/servers/middleware#multiple-middleware
@@ -284,8 +355,12 @@ class ColabSessionProxy:
         self.middleware.append(
             ToolInjectionMiddleware(tools=[check_session_proxy_tool])
         )
+        if self.idle_release_seconds:
+            self.idle_releaser = IdleReleaser(self, self.idle_release_seconds)
+            self.middleware.append(IdleActivityMiddleware(self.idle_releaser))
+            self._idle_task = asyncio.create_task(self.idle_releaser.run())
 
-    async def release_runtime(self, timeout: float = RELEASE_TIMEOUT) -> bool:
+    async def release_runtime(self, timeout: float = RELEASE_TIMEOUT, reason: str = "release-on-exit") -> bool:
         """Ask the connected Colab tab to release its runtime. Never raises.
 
         Returns True when the release command was sent, False when no tab is connected or
@@ -293,17 +368,17 @@ class ColabSessionProxy:
         """
         client = self.proxy_client
         if client is None or not client.is_connected():
-            logging.info("release-on-exit: no Colab tab is connected, nothing to release")
+            logging.info("%s: no Colab tab is connected, nothing to release", reason)
             return False
         try:
-            return await asyncio.wait_for(self._send_release(client.proxy_mcp_client), timeout)
+            return await asyncio.wait_for(self._send_release(client.proxy_mcp_client, reason), timeout)
         except Exception as error:  # includes asyncio.TimeoutError
             logging.warning(
-                "release-on-exit: could not release the runtime (%s)", type(error).__name__
+                "%s: could not release the runtime (%s)", reason, type(error).__name__
             )
             return False
 
-    async def _send_release(self, tab) -> bool:
+    async def _send_release(self, tab, reason: str = "release-on-exit") -> bool:
         cells = (_tool_json(await tab.call_tool("get_cells", {})) or {}).get("cells", [])
         added = _tool_json(
             await tab.call_tool(
@@ -321,8 +396,13 @@ class ColabSessionProxy:
         finally:
             with contextlib.suppress(Exception):
                 await tab.call_tool("delete_cell", {"cellId": cell_id})
-        logging.info("release-on-exit: sent the runtime release command")
+        logging.info("%s: sent the runtime release command", reason)
         return True
 
     async def cleanup(self):
+        if self._idle_task is not None:
+            self._idle_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._idle_task
+            self._idle_task = None
         await self._exit_stack.aclose()
