@@ -17,8 +17,8 @@ import asyncio
 import datetime
 import logging
 import os
-import tempfile
 import sys
+import tempfile
 
 # fastmcp asks PyPI for a newer version at every start. An stdio server gains nothing
 # from that, and it raises when a SOCKS proxy is set without socksio (upstream #124).

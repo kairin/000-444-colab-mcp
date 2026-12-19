@@ -13,6 +13,10 @@
 # limitations under the License.
 
 import asyncio
+import importlib
+import os
+
+import colab_mcp
 from colab_mcp import session
 from fastmcp.server.middleware import MiddlewareContext
 import pytest
@@ -418,21 +422,11 @@ class TestUpdateCheckDisabled:
     """fastmcp's PyPI version check must be off by default (upstream #124)."""
 
     def test_default_is_off(self, monkeypatch):
-        import importlib
-        import colab_mcp
-
         monkeypatch.delenv("FASTMCP_CHECK_FOR_UPDATES", raising=False)
         importlib.reload(colab_mcp)
-        import os
-
         assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "off"
 
     def test_existing_value_wins(self, monkeypatch):
-        import importlib
-        import colab_mcp
-
         monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "on")
         importlib.reload(colab_mcp)
-        import os
-
         assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "on"

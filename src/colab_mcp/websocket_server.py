@@ -34,6 +34,8 @@ except AttributeError:  # mcp 1.x: JSONRPCMessage is a pydantic model
     _parse_jsonrpc_message = types.JSONRPCMessage.model_validate_json
 
 
+_logger = logging.getLogger(__name__)
+
 COLAB = "https://colab.research.google.com"
 COLAB_ALT_DOMAIN = "https://colab.google.com"
 SCRATCH_PATH = "/notebooks/empty.ipynb"
@@ -163,7 +165,7 @@ class ColabWebSocketServer:
             # On a dual-stack host "localhost" can bind a different port per address
             # family, but only one port is advertised (upstream #123). Rebind on IPv4
             # loopback alone so the advertised port is reachable.
-            logging.warning(
+            _logger.warning(
                 "localhost bound %d different ports; rebinding on 127.0.0.1", len(ports)
             )
             self._server.close()
