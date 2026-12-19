@@ -430,3 +430,147 @@ class TestUpdateCheckDisabled:
         monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "stable")
         importlib.reload(colab_mcp)
         assert os.environ["FASTMCP_CHECK_FOR_UPDATES"] == "stable"
+
+
+def _result(data):
+    return Mock(data=data, content=[])
+
+
+def _tab(calls, run=None):
+    """A stand-in for the connected Colab tab that records every tool call."""
+
+    async def call_tool(name, args):
+        calls.append((name, args))
+        if name == "get_cells":
+            return _result({"cells": [{"id": "a"}, {"id": "b"}]})
+        if name == "add_code_cell":
+            return _result({"newCellId": "new1"})
+        if name == "run_code_cell" and run is not None:
+            return await run()
+        return _result({})
+
+    return Mock(call_tool=call_tool)
+
+
+def _proxy_with(tab, connected=True):
+    proxy = session.ColabSessionProxy()
+    proxy.proxy_client = Mock(is_connected=Mock(return_value=connected), proxy_mcp_client=tab)
+    return proxy
+
+
+class TestReleaseRuntime:
+    """--release-on-exit: ask the tab to release its runtime. Off by default, never raises."""
+
+    @pytest.mark.asyncio
+    async def test_no_proxy_client_does_nothing(self):
+        assert await session.ColabSessionProxy().release_runtime() is False
+
+    @pytest.mark.asyncio
+    async def test_no_connected_tab_sends_nothing(self):
+        calls = []
+        assert await _proxy_with(_tab(calls), connected=False).release_runtime() is False
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_connected_tab_gets_the_release_command_then_the_cell_is_removed(self):
+        calls = []
+        assert await _proxy_with(_tab(calls)).release_runtime() is True
+        assert [name for name, _ in calls] == ["get_cells", "add_code_cell", "run_code_cell", "delete_cell"]
+        assert calls[1][1] == {
+            "cellIndex": 2,
+            "language": "python",
+            "code": session.RELEASE_RUNTIME_CODE,
+        }
+        assert calls[2][1] == {"cellId": "new1"} and calls[3][1] == {"cellId": "new1"}
+
+    @pytest.mark.asyncio
+    async def test_failing_run_still_removes_the_cell(self):
+        calls = []
+
+        async def run():
+            raise RuntimeError("runtime is gone")
+
+        assert await _proxy_with(_tab(calls, run)).release_runtime() is True
+        assert calls[-1][0] == "delete_cell"
+
+    @pytest.mark.asyncio
+    async def test_hanging_run_times_out_without_raising(self):
+        calls = []
+
+        async def run():
+            await asyncio.Event().wait()
+
+        assert await _proxy_with(_tab(calls, run)).release_runtime(timeout=0.05) is False
+        assert "delete_cell" in [name for name, _ in calls]
+
+    @pytest.mark.asyncio
+    async def test_missing_cell_id_runs_nothing(self):
+        calls = []
+        tab = _tab(calls)
+
+        async def call_tool(name, args):
+            calls.append((name, args))
+            return _result({"cells": []} if name == "get_cells" else {})
+
+        tab.call_tool = call_tool
+        assert await _proxy_with(tab).release_runtime() is False
+        assert [name for name, _ in calls] == ["get_cells", "add_code_cell"]
+
+    @pytest.mark.asyncio
+    async def test_tool_error_is_logged_by_type_only(self, caplog):
+        async def call_tool(name, args):
+            raise ValueError("SECRET-DETAIL")
+
+        proxy = _proxy_with(Mock(call_tool=call_tool))
+        with caplog.at_level("WARNING"):
+            assert await proxy.release_runtime() is False
+        assert "ValueError" in caplog.text and "SECRET-DETAIL" not in caplog.text
+
+    def test_json_is_read_from_text_content_when_data_is_empty(self):
+        result = Mock(data=None, content=[Mock(text='{"newCellId": "x"}')])
+        assert session._tool_json(result) == {"newCellId": "x"}
+        assert session._tool_json(Mock(data=None, content=[Mock(text="not json")])) is None
+
+
+class TestReleaseOnExitOption:
+    def test_off_by_default(self):
+        assert colab_mcp.parse_args([]).release_on_exit is False
+        assert colab_mcp.release_on_exit_enabled(colab_mcp.parse_args([]), {}) is False
+
+    def test_flag_turns_it_on(self):
+        args = colab_mcp.parse_args(["--release-on-exit"])
+        assert colab_mcp.release_on_exit_enabled(args, {}) is True
+
+    @pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
+    def test_environment_variable_turns_it_on(self, value):
+        args = colab_mcp.parse_args([])
+        assert colab_mcp.release_on_exit_enabled(args, {"COLAB_MCP_RELEASE_ON_EXIT": value}) is True
+
+    @pytest.mark.parametrize("value", ["", "0", "false", "no", "off"])
+    def test_environment_variable_values_that_mean_off(self, value):
+        args = colab_mcp.parse_args([])
+        assert colab_mcp.release_on_exit_enabled(args, {"COLAB_MCP_RELEASE_ON_EXIT": value}) is False
+
+    @pytest.mark.asyncio
+    async def test_shutdown_without_release_only_cleans_up(self):
+        proxy = Mock(release_runtime=AsyncMock(), cleanup=AsyncMock())
+        await colab_mcp.shutdown(proxy, release=False)
+        proxy.release_runtime.assert_not_awaited()
+        proxy.cleanup.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_releases_before_cleanup(self):
+        order = []
+        proxy = Mock(
+            release_runtime=AsyncMock(side_effect=lambda: order.append("release")),
+            cleanup=AsyncMock(side_effect=lambda: order.append("cleanup")),
+        )
+        await colab_mcp.shutdown(proxy, release=True)
+        assert order == ["release", "cleanup"]
+
+    @pytest.mark.asyncio
+    async def test_cleanup_still_runs_if_release_fails(self):
+        proxy = Mock(release_runtime=AsyncMock(side_effect=RuntimeError("x")), cleanup=AsyncMock())
+        with pytest.raises(RuntimeError):
+            await colab_mcp.shutdown(proxy, release=True)
+        proxy.cleanup.assert_awaited_once()

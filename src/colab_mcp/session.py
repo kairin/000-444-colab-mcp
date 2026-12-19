@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 import inspect
+import json
 from contextlib import AsyncExitStack
 from fastmcp import FastMCP, Client
 from fastmcp.client.transports import ClientTransport
@@ -45,6 +46,10 @@ FE_CONNECTED_KEY = "fe_connected"
 PROXY_TOKEN_KEY = "proxy_token"
 PROXY_PORT_KEY = "proxy_port"
 INJECTED_TOOL_NAME = "open_colab_browser_connection"
+
+# Used only when the server was started with --release-on-exit (off by default).
+RELEASE_RUNTIME_CODE = "from google.colab import runtime; runtime.unassign()"
+RELEASE_TIMEOUT = 20.0  # secs
 
 
 async def _resolve(value):
@@ -242,6 +247,19 @@ check_session_proxy_tool = Tool.from_function(
 )
 
 
+def _tool_json(result):
+    """The JSON a notebook tool returned (a dict or list), or None if it was not JSON."""
+    data = getattr(result, "data", None)
+    if isinstance(data, (dict, list)):
+        return data
+    for part in getattr(result, "content", None) or []:
+        text = getattr(part, "text", None)
+        if text:
+            with contextlib.suppress(ValueError):
+                return json.loads(text)
+    return None
+
+
 class ColabSessionProxy:
     def __init__(self):
         self._exit_stack = AsyncExitStack()
@@ -249,6 +267,7 @@ class ColabSessionProxy:
         # list order matters, see: https://gofastmcp.com/servers/middleware#multiple-middleware
         self.middleware: list[Middleware] = []
         self.wss: ColabWebSocketServer | None = None
+        self.proxy_client: ColabProxyClient | None = None
 
     async def start_proxy_server(self):
         self.wss = await self._exit_stack.enter_async_context(ColabWebSocketServer())
@@ -260,10 +279,50 @@ class ColabSessionProxy:
             instructions="Connects to a user's Google Colab session in a browser and allows for interactions with their Google Colab notebook",
         )
         # ColabProxyMiddleware must be first because it sets the fe_connected state
+        self.proxy_client = proxy_client
         self.middleware.append(ColabProxyMiddleware(proxy_client))
         self.middleware.append(
             ToolInjectionMiddleware(tools=[check_session_proxy_tool])
         )
+
+    async def release_runtime(self, timeout: float = RELEASE_TIMEOUT) -> bool:
+        """Ask the connected Colab tab to release its runtime. Never raises.
+
+        Returns True when the release command was sent, False when no tab is connected or
+        anything failed. True does not prove the runtime is gone. Nothing secret is logged.
+        """
+        client = self.proxy_client
+        if client is None or not client.is_connected():
+            logging.info("release-on-exit: no Colab tab is connected, nothing to release")
+            return False
+        try:
+            return await asyncio.wait_for(self._send_release(client.proxy_mcp_client), timeout)
+        except Exception as error:  # includes asyncio.TimeoutError
+            logging.warning(
+                "release-on-exit: could not release the runtime (%s)", type(error).__name__
+            )
+            return False
+
+    async def _send_release(self, tab) -> bool:
+        cells = (_tool_json(await tab.call_tool("get_cells", {})) or {}).get("cells", [])
+        added = _tool_json(
+            await tab.call_tool(
+                "add_code_cell",
+                {"cellIndex": len(cells), "language": "python", "code": RELEASE_RUNTIME_CODE},
+            )
+        )
+        cell_id = (added or {}).get("newCellId")
+        if not cell_id:
+            raise RuntimeError("the tab did not return a cell id")
+        try:
+            # unassign() drops the runtime, so this call can fail after it has taken effect
+            with contextlib.suppress(Exception):
+                await tab.call_tool("run_code_cell", {"cellId": cell_id})
+        finally:
+            with contextlib.suppress(Exception):
+                await tab.call_tool("delete_cell", {"cellId": cell_id})
+        logging.info("release-on-exit: sent the runtime release command")
+        return True
 
     async def cleanup(self):
         await self._exit_stack.aclose()

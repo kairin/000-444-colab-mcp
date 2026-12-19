@@ -14,6 +14,7 @@ This file backs the claims in the README. It lists each upstream issue we looked
 | [#6](https://github.com/kairin/000-444-colab-mcp/issues/6) bare `false` | #46, #110 | Partly (diagnostics, not the cause) | Real server, real client, real log | Does not address #46's own symptom |
 | [#7](https://github.com/kairin/000-444-colab-mcp/issues/7) fastmcp 3/4 | #73 (related) | Yes | 39 tests on four fastmcp versions; a real client on 3.4.16 and 4.2.10 | The fakeredis part of #73 was not seen |
 | [#8](https://github.com/kairin/000-444-colab-mcp/issues/8) tools invisible before pairing | #50, #71, #83, #75 | Documentation only | None (not a code change) | Not tested |
+| Opt-in `--release-on-exit` | related to #74 (runtime stop) | New, off by default | Live: 1 active assignment while connected, 0 after the client disconnected (4.6 s) | Runs only when the server exits normally |
 
 ## #3 Timeout cancels the start task (upstream #121, #122)
 
@@ -61,6 +62,19 @@ This file backs the claims in the README. It lists each upstream issue we looked
 
 Documentation only (a README troubleshooting section). No test covers it.
 
+## Opt-in release of the runtime on exit (`--release-on-exit`)
+
+- **Why.** When an agent disconnects, the Colab runtime can stay assigned and keep using compute units. A disconnect is not always the end of the work (a crash, a restart, or an agent finishing its turn while a long job runs), so this is **off by default**. Turn it on with `--release-on-exit` or `COLAB_MCP_RELEASE_ON_EXIT=1`.
+- **Change.** When the server exits and a tab is connected, it adds a temporary cell running `runtime.unassign()`, runs it, and deletes the cell. Failures are logged by error type only and never stop the normal clean-up. Files: `session.py` (`release_runtime`) and `__init__.py` (`shutdown`, `release_on_exit_enabled`).
+- **Unit tests.** 22 new tests; the suite is 61 and passes on fastmcp 2.14.5, 3.4.16 and 4.2.10. With the source change removed and the tests kept, 22 fail. Covered: off by default, the flag, the environment variable (on and off values), no tab connected, the command order, a failing run, a hanging run (times out), a missing cell id, and that clean-up still runs.
+- **Live.** Real Colab tab, `colab usage` as the outside view. Before: 0 active assignments. After a real cell ran: 1 assignment at 0.08/hr. The test client then disconnected with no manual release: 0 assignments at 0.00/hr 4.6 s later, and the server log has the line `release-on-exit: sent the runtime release command`. The logs contain no token.
+- **Limits.**
+  - It runs only when the server exits normally (the client closes the connection, or Ctrl-C). It does not run on `SIGKILL` or `SIGTERM`.
+  - It releases the runtime of the whole notebook tab, which also ends any other work running in that notebook.
+  - "Sent" does not prove the runtime is gone; `colab usage` is how to check.
+  - A client that keeps the server process alive after it closes the session delays the release. A first live attempt showed this: fastmcp's stdio client keeps the server running by default, and the release only ran when the test process itself ended, about 100 s later. The result above used `keep_alive=False`, which is what closing a normal agent connection does.
+  - Only the direct-exit case was tested live, on one client library.
+
 ## Full end-to-end run on the pinned commit
 
 `uvx git+https://github.com/kairin/000-444-colab-mcp@1ec3b22ec2c3cbdeda469559cad7160be69d2d20`, driven by a real MCP client against a real Colab tab (fastmcp 4.2.10, Linux, Firefox). A person clicked Connect.
@@ -77,7 +91,7 @@ Documentation only (a README troubleshooting section). No test covers it.
 | 9 | Release the runtime (`runtime.unassign()`), test cells removed | pass |
 | 10 | The server's log files never contain the token | pass (0 hits) |
 
-After the run, `colab sessions` showed no active session. A test must always release the runtime, so it does not keep billing.
+After the run, `colab usage` showed 0 active assignments and a 0.00/hr rate. (`colab sessions` lists only sessions the CLI created, so it is not a check for a runtime assigned from a browser tab.) A test must always release the runtime, so it does not keep billing.
 
 ## Security checks
 
