@@ -158,6 +158,23 @@ class TestColabProxyMiddleware:
         context.fastmcp_context.set_state.assert_any_await("proxy_token", "test-token")
         context.fastmcp_context.set_state.assert_any_await("proxy_port", 1234)
 
+    @pytest.mark.asyncio
+    async def test_tool_list_changed_without_helper_method(self, mock_proxy_client):
+        """fastmcp >= 3 has no Context.send_tool_list_changed; it must use send_notification."""
+        mock_proxy_client.is_connected.return_value = False
+        middleware = session.ColabProxyMiddleware(mock_proxy_client)
+        mock_proxy_client.is_connected.return_value = True
+        context = Mock(spec=MiddlewareContext)
+        context.fastmcp_context = Mock(spec=["set_state", "send_notification"])
+        context.fastmcp_context.set_state = AsyncMock()
+        context.fastmcp_context.send_notification = AsyncMock()
+
+        await middleware.on_message(context, AsyncMock())
+
+        context.fastmcp_context.send_notification.assert_awaited_once()
+        (sent,), _ = context.fastmcp_context.send_notification.await_args
+        assert type(sent).__name__ == "ToolListChangedNotification"
+
 
 class TestCheckSessionProxyToolFn:
     @pytest.mark.asyncio

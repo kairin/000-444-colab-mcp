@@ -31,7 +31,7 @@ except ImportError:  # fastmcp 2.x
     from fastmcp.server.proxy import FastMCPProxy
     from fastmcp.tools.tool import Tool, ToolResult
 from mcp.client.session import ClientSession
-from mcp.types import TextContent
+from mcp.types import TextContent, ToolListChangedNotification
 import webbrowser
 
 from colab_mcp.websocket_server import ColabWebSocketServer, COLAB, SCRATCH_PATH
@@ -47,6 +47,15 @@ INJECTED_TOOL_NAME = "open_colab_browser_connection"
 async def _resolve(value):
     """fastmcp >= 3 made Context.get_state/set_state coroutines; fastmcp 2.x is synchronous."""
     return await value if inspect.isawaitable(value) else value
+
+
+async def _notify_tool_list_changed(ctx):
+    """fastmcp 2.x has Context.send_tool_list_changed; fastmcp >= 3 only has the generic send_notification."""
+    send = getattr(ctx, "send_tool_list_changed", None)
+    if send is not None:
+        await send()
+    else:
+        await ctx.send_notification(ToolListChangedNotification())
 
 
 class ColabTransport(ClientTransport):
@@ -129,7 +138,7 @@ class ColabProxyMiddleware(Middleware):
         connection_state_changed = connected != self.last_message_connected
         self.last_message_connected = connected
         if connection_state_changed:
-            await context.fastmcp_context.send_tool_list_changed()
+            await _notify_tool_list_changed(context.fastmcp_context)
 
         return result
 
