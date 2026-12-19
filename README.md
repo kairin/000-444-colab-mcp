@@ -33,6 +33,11 @@ are the same as upstream.
 - 39 unit tests pass on fastmcp 2.14.5, 2.14.7, 3.4.16 and 4.2.10 (upstream's 26 plus 13 added by the changes above).
 - Live: with a real Firefox tab on fastmcp 4.2.10, the server paired, then added, updated, moved, ran (`print(1+1)` gave `2`) and deleted cells.
 - The timeout fix has a control. With the real server classes and a stand-in Colab tab, the old code leaves the start task dead and rejects a late pairing; the fixed code accepts it.
+- Start-up at the merge commit `1ec3b22`, checked through each agent client without changing its own config
+  (before any tab pairs, so only the connect tool is expected):
+  Claude Code and Codex ran a real headless prompt and reported `open_colab_browser_connection`; Gemini CLI, pi and
+  hermes connected to the server through their own MCP layer, but their model step was not run (no API key set
+  for headless use); agy has no per-run MCP option, so only the shared launch line was run for it.
 - `pip-audit` on the lock file reports no known vulnerabilities. `bandit` reports one false positive.
 
 ## Known limits
