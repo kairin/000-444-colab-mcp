@@ -2,6 +2,55 @@
 
 An MCP server for bridging your local agent to a Colab session in the browser.
 
+# About this fork
+
+This is a fork of [googlecolab/colab-mcp](https://github.com/googlecolab/colab-mcp), based on upstream commit
+`b9ab389`. It is not affiliated with Google. Upstream does not accept outside contributions, so these changes
+are carried here. Nothing was sent upstream as a pull request.
+
+To use the fork, pin it to a commit instead of the upstream URL:
+
+```
+"args": ["git+https://github.com/kairin/000-444-colab-mcp@1ec3b22ec2c3cbdeda469559cad7160be69d2d20"]
+```
+
+## What changed from upstream
+
+| Change | Why | Fork PR and issue | Upstream issue |
+|---|---|---|---|
+| Works with fastmcp 2.14 to 4.x and mcp 2 (`fastmcp>=2.14.5,<5`). Upstream pins `fastmcp==2.14.5`. | Upstream fails to import on fastmcp 4. Two more bugs showed only against a real fastmcp 3/4 client: unawaited `get_state`/`set_state` (the pairing link had no token), and no `Context.send_tool_list_changed`. | PR #1, issue #7 | related to #73 |
+| The server log says why the connect tool returned `false`: whether a browser launched, which one, and on Linux which desktop variables are missing. Names only, never the token, URL or values. | A bare `false` had three different causes and the log said nothing. | PR #2, issue #6 | #46, #110 |
+| A pairing timeout no longer stops the shared start task (`asyncio.shield`). | After 60 s without a Connect click, later pairings were rejected until the server restarted. | PR #10, issue #3 | #121, #122 |
+| `FASTMCP_CHECK_FOR_UPDATES` defaults to `off`. A value you set wins. | fastmcp's startup PyPI check raises under a SOCKS proxy without `socksio`. Preventive: the upstream crash was not reproduced here. | PR #10, issue #4 | #124 |
+| If `localhost` binds a different port per address family, the server rebinds on `127.0.0.1`. | Only one port is advertised, so a client on the other address could not connect. Preventive and stub-tested only. | PR #10, issue #5 | #123 |
+| README troubleshooting section. | Tools that appear only after pairing, connecting an existing notebook, runtime changes. | PR #10, issue #8 | #50, #71, #83, #75 |
+
+Not changed: authorization, the origin check, the token, and the loopback-only binding. The tools and their names
+are the same as upstream.
+
+## How it was tested
+
+- 39 unit tests pass on fastmcp 2.14.5, 2.14.7, 3.4.16 and 4.2.10 (upstream's 26 plus 13 added by the changes above).
+- Live: with a real Firefox tab on fastmcp 4.2.10, the server paired, then added, updated, moved, ran (`print(1+1)` gave `2`) and deleted cells.
+- The timeout fix has a control. With the real server classes and a stand-in Colab tab, the old code leaves the start task dead and rejects a late pairing; the fixed code accepts it.
+- Start-up at the merge commit `1ec3b22`, checked through each agent client without changing its own config
+  (before any tab pairs, so only the connect tool is expected):
+  Claude Code and Codex ran a real headless prompt and reported `open_colab_browser_connection`; Gemini CLI, pi and
+  hermes connected to the server through their own MCP layer, but their model step was not run (no API key set
+  for headless use); agy has no per-run MCP option, so only the shared launch line was run for it.
+- `pip-audit` on the lock file reports no known vulnerabilities. `bandit` reports one false positive.
+
+## Known limits
+
+- The late-Connect case after the real 60 s timeout was not run in a live tab.
+- The dual-stack rebind has not run on a dual-stack host (for example Windows).
+- Of the six agent clients, only Claude Code was run live through a Colab tab.
+- Not planned, because they are new features or belong to other projects: stopping or restarting the runtime,
+  file upload, several parallel sessions (upstream #74, #105), and MCP spec 2026-07-28 `server/discover`
+  conformance (upstream #103).
+
+The full triage of upstream's issues is in [issue #9](https://github.com/kairin/000-444-colab-mcp/issues/9).
+
 # Supported Clients
 This MCP server requires client support for `notifications/tools/list_changed` and for the client to be running locally on your device. 
 
